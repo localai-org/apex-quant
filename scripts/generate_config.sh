@@ -23,6 +23,23 @@
 #   micro       Q3_K edge / IQ2_XS near / IQ1_M mid experts (1.75 bpw mid) — needs imatrix, experimental
 #   custom      Specify each type manually via flags
 #
+# Versioned tiers. A tier name without a suffix is the CURRENT recipe for the
+# architecture; "-v1" names the recipe it replaced, so published files stay
+# reproducible:
+#   mini-v1     The original Mini above (all architectures). Same as `mini`
+#               everywhere except --arch qwen4_moe.
+#   compact-v1  The original Compact above. Same as `compact` on every architecture.
+#   (i-mini-v1 and i-compact-v1 are accepted too.)
+#
+# Qwen4-35B-A3B (--arch qwen4_moe, --layers 40 = trunk blocks 0-39; the bundled
+# MTP block blk.40 is added automatically, --layers 41 is accepted as well):
+# emits the complete tensor-type file, i.e. the architecture pins (hc_*, ple_*,
+# indexer, n-gram table, MTP block) followed by the tier body. First match wins in
+# llama-quantize, so tier overrides come before the pins and the pins before the body.
+#   mini        The updated Mini recipe (see README "Qwen4-35B-A3B Mini").
+#   mini-v1     The previous Mini recipe, kept so published files can be reproduced.
+#   compact, quality, balanced, nano, micro: unchanged.
+#
 # Dense/hybrid profiles (--arch dense is implied; for models whose FFN is dense,
 # e.g. Qwen3.8-27B: 64 layers, 48 linear-attention + 16 full-attention):
 #   dense-flat            Control. Flat per-role allocation, NO layer gradient —
@@ -58,7 +75,7 @@ FULLATTN="" FULLATTN_V=""         # attn_q/attn_k/attn_output ; attn_v
 EMBD_TYPE="" OUTPUT_TYPE=""
 
 show_help() {
-    sed -n '3,25p' "$0"
+    sed -n '3,50p' "$0"
     exit 0
 }
 
@@ -93,6 +110,15 @@ EDGE_HI=4                         # L0..EDGE_HI
 EDGE_LO=$(( LAYERS - 5 ))         # EDGE_LO..LAYERS-1
 NEAR_HI=9                         # EDGE_HI+1..NEAR_HI
 NEAR_LO=$(( LAYERS - 10 ))        # NEAR_LO..EDGE_LO-1
+
+# Versioned tier names. "-v1" is the recipe a tier had before it was changed for
+# some architecture; for every other architecture it is the tier itself.
+# BODY is the profile whose type table is used for the generic per-layer body.
+TIER="${PROFILE#i-}"
+case "$TIER" in
+    mini-v1|compact-v1) PROFILE="${TIER%-v1}"; TIER="$PROFILE"; V1=1 ;;
+    *)                  V1=0 ;;
+esac
 
 # Set types per profile
 case "$PROFILE" in
@@ -204,16 +230,30 @@ case "$PROFILE" in
         ;;
     *)
         echo "Error: unknown profile '$PROFILE'" >&2
-        echo "Available: quality, i-quality, balanced, i-balanced, compact, i-compact, mini, nano, i-nano, micro, i-micro, custom" >&2
+        echo "Available: quality, i-quality, balanced, i-balanced, compact, i-compact, mini, mini-v1, compact-v1, nano, i-nano, micro, i-micro, custom" >&2
         echo "Dense:     dense-flat, dense-grad, dense-hybrid, dense-hybrid-quality" >&2
         exit 1
         ;;
 esac
 
 case "$ARCH" in
-    moe|dense) ;;
-    *) echo "Error: --arch must be 'moe' or 'dense' (got '$ARCH')" >&2; exit 1 ;;
+    moe|dense|qwen4_moe) ;;
+    *) echo "Error: --arch must be 'moe', 'dense' or 'qwen4_moe' (got '$ARCH')" >&2; exit 1 ;;
 esac
+
+if [ "$ARCH" = "qwen4_moe" ]; then
+    case "$PROFILE" in
+        custom|dense-*) echo "Error: profile '$PROFILE' is not available with --arch qwen4_moe" >&2; exit 1 ;;
+    esac
+    # --layers counts trunk blocks; the bundled MTP block blk.40 is one more.
+    case "$LAYERS" in
+        40) LAYERS=41 ;;
+        41) ;;
+        *)  echo "Error: --arch qwen4_moe needs --layers 40 (trunk) or 41 (trunk + MTP block), got $LAYERS" >&2; exit 1 ;;
+    esac
+    EDGE_LO=$(( LAYERS - 5 ))
+    NEAR_LO=$(( LAYERS - 10 ))
+fi
 
 # "dense" means two different things and they must not be confused: --dense-layers
 # is the count of LEADING dense FFN layers inside a MoE (LFM2, Step-3.x, Laguna),
@@ -338,12 +378,88 @@ generate_dense() {
     done
 }
 
-emit() {
-    if [ "$ARCH" = "dense" ]; then
-        generate_dense
-    else
-        generate
+# "(a|a+1|...|b)" — the block alternation used in the per-band rules.
+alt() {
+    local a=$1 b=$2 out="" i
+    for (( i=a; i<=b; i++ )); do out+="${out:+|}$i"; done
+    echo "($out)"
+}
+
+# One rule per band: band_rule <tensor> <first> <last> <type>
+band_rule() {
+    echo "^blk\\.$(alt "$2" "$3")\\.ffn_$1_exps\\.weight\$=$4"
+}
+
+# Qwen4-35B-A3B (arch qwen4_moe: 40 trunk blocks + MTP block blk.40).
+#
+# Non-expert upgrades shared by Mini:
+# attention q/k/v/o and ssm_out Q8_0, the fused linear-attention projection Q6_K.
+# Block 40 is the bundled MTP head; its experts are not used by a plain KLD run but
+# are kept at Q4_K so MTP keeps working.
+qwen4_upgrades() {
+    local n
+    for n in attn_q attn_k attn_v attn_output ssm_out; do
+        echo "^blk\\.\\d+\\.${n}\\.weight\$=Q8_0"
+    done
+    echo "^blk\\.\\d+\\.attn_qkv_gate\\.weight\$=Q6_K"
+    for n in gate up down; do
+        echo "^blk\\.40\\.ffn_${n}_exps\\.weight\$=Q4_K"
+    done
+}
+
+# Routed-expert bands, as "<first> <last> <type>" triples per tensor group.
+# Mini (current recipe), measured on held-out text. Routed experts, flatter across layers:
+#   gate, up : IQ2_S    blocks 0-7        IQ3_XXS blocks 8-39
+#   down     : IQ3_XXS  blocks 0-7, 36-39 IQ3_S   blocks 8-35
+qwen4_mini_bands() {
+    local t
+    for t in gate up; do
+        band_rule $t 0 7 IQ2_S
+        band_rule $t 8 39 IQ3_XXS
+    done
+    band_rule down 0 7 IQ3_XXS
+    band_rule down 8 35 IQ3_S
+    band_rule down 36 39 IQ3_XXS
+}
+
+# Architecture pins for Qwen4 (all tiers; first match wins, so they precede the body).
+#  - per_layer_token_embd rows are 128 wide: no K-quant is legal, IQ4_NL on every tier.
+#  - hc_*, output_hc_*: Q8_0. ple_key/value and indexer projections: Q6_K.
+#  - MTP block blk.40: Q8_0, except Nano, where only the three nextn projections are
+#    pinned (its imatrix has no data for blk.40 and its IQ2_XXS base cannot do without).
+generate_qwen4_moe() {
+    local n
+    if [ "$V1" = 0 ]; then
+        case "$TIER" in
+            mini)    qwen4_upgrades; qwen4_mini_bands ;;
+        esac
     fi
+    if [ "$TIER" != nano ]; then
+        for n in attn_q attn_k attn_v attn_output ffn_gate_exps ffn_up_exps ffn_down_exps \
+                 ffn_gate_shexp ffn_up_shexp ffn_down_shexp indexer.q_proj indexer.k_proj \
+                 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up \
+                 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up; do
+            echo "^blk\\.40\\.${n//./\\.}\\.weight\$=Q8_0"
+        done
+    else
+        for n in eh_proj hc_head_down hc_head_up; do
+            echo "^blk\\.40\\.nextn\\.$n\\.weight\$=Q8_0"
+        done
+    fi
+    echo '^per_layer_token_embd\.weight$=IQ4_NL'
+    echo '^output_hc_(up|down)\.weight$=Q8_0'
+    echo '^blk\.\d+\.hc_(attn|ffn)_(up|down_inject)\.weight$=Q8_0'
+    echo '^blk\.\d+\.ple_(key|value)\.weight$=Q6_K'
+    echo '^blk\.\d+\.indexer\.(q|k)_proj\.weight$=Q6_K'
+    generate
+}
+
+emit() {
+    case "$ARCH" in
+        dense)     generate_dense ;;
+        qwen4_moe) generate_qwen4_moe ;;
+        *)         generate ;;
+    esac
 }
 
 if [ -n "$OUTPUT" ]; then

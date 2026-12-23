@@ -165,6 +165,32 @@ The effect is most dramatic on aggressive quantizations. I-Compact drops perplex
 
 APEX Mini combines the layer-wise precision gradient with IQ2_S middle-layer experts and a diverse imatrix to push MoE quantization to 12.2 GB. At this size it fits consumer 16 GB VRAM GPUs (RTX 4060 Ti 16GB, RTX 5060 Ti) with room for context. It beats bartowski IQ2_M (11.3 GB) on every single metric: PPL 7.088 vs 7.303, HellaSwag 81.0% vs 80.3%, MMLU 41.3% vs 39.6%, ARC 57.2% vs 56.2%. The layer gradient + diverse imatrix combination outperforms uniform quantization even at extreme compression ratios.
 
+### 6. Qwen4-35B-A3B Mini: updated recipe
+
+The Mini recipe for Qwen4-35B-A3B (`qwen4_moe`: 40 trunk blocks plus the MTP block) is updated for new builds. The previous recipe stays available as `mini-v1`, so files built with it can be reproduced.
+
+```bash
+# current Mini recipe
+scripts/generate_config.sh --arch qwen4_moe --layers 40 --profile mini     > configs/qwen4_35b_a3b_mini.txt
+# previous Mini recipe (mini-v1)
+scripts/generate_config.sh --arch qwen4_moe --layers 40 --profile mini-v1  > configs/qwen4_35b_a3b_mini_v1.txt
+```
+
+What changed from `mini-v1`:
+
+- Attention q/k/v/o and the linear-attention output projection are raised to Q8_0, and the fused linear-attention projection to Q6_K, in every block.
+- Routed experts are flatter across layers: IQ2_S for gate/up in blocks 0-7 and IQ3_XXS in blocks 8-39, with down at IQ3_XXS at both edges and IQ3_S in between.
+- The experts of the MTP block (`blk.40`) are lowered from Q8_0 to Q4_K, so the file stays at about the same size.
+
+Measured on one model (Qwen4-35B-A3B), on our own held-out text and against the BF16 model: KLD x1000, geometric mean over 10 domains (lower is closer to BF16).
+
+| Mini recipe | Size | KLD x1000 |
+|---|---|---|
+| `mini-v1` (previous I-Mini) | 26.2 GB | 258.3 |
+| `mini` (current) | 26.8 GB | 152.3 (-41%) |
+
+The result is relative to the previous recipe and comes from a single model. It is not a claim for other architectures: for every other model, `mini` is unchanged. Only the recipe is updated here: the GGUF files already published are not replaced by this change. The Compact tier is unchanged.
+
 ## Key Findings
 
 These findings emerged from 25+ systematic experiments across quantization strategies, precision levels, and layer configurations:

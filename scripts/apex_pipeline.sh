@@ -104,7 +104,8 @@ DENSE_LAYERS=$(parse_yaml "$CONFIG_FILE" "dense_layers")
 [ -z "$DENSE_LAYERS" ] && DENSE_LAYERS=0
 # arch: moe (default) | dense. "dense" means the model has no expert layers at
 # all, and is NOT the same thing as dense_layers (leading dense FFN layers
-# inside a MoE, e.g. LFM2 / Step-3.x / Laguna).
+# inside a MoE, e.g. LFM2 / Step-3.x / Laguna). "qwen4_moe" is Qwen4-35B-A3B
+# (layers: 40 trunk blocks; the generator adds the MTP block blk.40).
 ARCH=$(parse_yaml "$CONFIG_FILE" "arch")
 [ -z "$ARCH" ] && ARCH=moe
 if [ "$ARCH" = "dense" ] && [ "$DENSE_LAYERS" -ne 0 ]; then
@@ -526,6 +527,9 @@ if should_run config; then
     gen_args=(--layers "$LAYERS")
     if [ "$ARCH" = "dense" ]; then
         gen_args+=(--arch dense)
+    elif [ "$ARCH" = "qwen4_moe" ]; then
+        # Qwen4-35B-A3B: the generator emits the architecture pins and the Mini recipe.
+        gen_args+=(--arch qwen4_moe)
     else
         gen_args+=(--dense-layers "$DENSE_LAYERS")
     fi

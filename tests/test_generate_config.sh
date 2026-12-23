@@ -210,6 +210,144 @@ print(f'{max(v)-min(v):.3f} {min(v):.2f} {max(v):.2f}')" 2>/dev/null)
     fi
 fi
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Versioned tiers and Qwen4-35B-A3B (--arch qwen4_moe)
+# ─────────────────────────────────────────────────────────────────────────────
+echo
+echo "Versioned tiers: mini-v1 / compact-v1 keep the old recipes reachable"
+
+QINV="${REPO_ROOT}/models/qwen4_35b_tensors.json"
+FIX="${REPO_ROOT}/tests/fixtures"
+
+# On every architecture but qwen4_moe, the -v1 name is the same recipe as the bare name.
+for t in mini compact; do
+    same=1
+    for spec in 40:0 41:0 40:1 45:3; do
+        L="${spec%%:*}"; D="${spec##*:}"
+        a=$("$GEN" --profile "$t" --layers "$L" --dense-layers "$D" 2>/dev/null | md5sum)
+        b=$("$GEN" --profile "$t-v1" --layers "$L" --dense-layers "$D" 2>/dev/null | md5sum)
+        [ "$a" = "$b" ] || same=0
+    done
+    [ "$same" = 1 ] && ok "$t-v1 equals $t on the generic MoE path" || bad "$t-v1 equals $t on the generic MoE path"
+done
+
+"$GEN" --profile i-mini-v1 --layers 40 >"$TMP/a.txt" 2>/dev/null
+"$GEN" --profile mini --layers 40 >"$TMP/b.txt" 2>/dev/null
+cmp -s "$TMP/a.txt" "$TMP/b.txt" && ok "i-mini-v1 is accepted (same as mini-v1)" || bad "i-mini-v1 is accepted"
+
+echo
+echo "Qwen4-35B-A3B (arch qwen4_moe): updated Mini recipe, Compact unchanged"
+
+q() { "$GEN" --arch qwen4_moe --profile "$1" --layers "${2:-40}" 2>/dev/null; }
+
+q mini-v1 > "$TMP/q_mini_v1.txt"
+if cmp -s "$TMP/q_mini_v1.txt" "$FIX/qwen4_moe_mini_v1.txt"; then
+    ok "qwen4_moe mini-v1 reproduces the published I-Mini config byte-for-byte"
+else
+    bad "qwen4_moe mini-v1 reproduces the published I-Mini config" "$(diff "$TMP/q_mini_v1.txt" "$FIX/qwen4_moe_mini_v1.txt" | head -3 | tr '\n' ' ')"
+fi
+
+q mini > "$TMP/q_mini.txt"
+n_ov=$(wc -l < "$FIX/qwen4_moe_mini_overrides.txt")
+if head -n "$n_ov" "$TMP/q_mini.txt" | cmp -s - "$FIX/qwen4_moe_mini_overrides.txt"; then
+    ok "qwen4_moe mini starts with the tested Mini overrides, byte-for-byte"
+else
+    bad "qwen4_moe mini starts with the Mini overrides" "$(head -n "$n_ov" "$TMP/q_mini.txt" | diff - "$FIX/qwen4_moe_mini_overrides.txt" | head -3 | tr '\n' ' ')"
+fi
+if cmp -s "$TMP/q_mini.txt" "$FIX/qwen4_moe_mini.txt"; then
+    ok "qwen4_moe mini equals the whole tested Mini recipe (overrides + I-Mini base)"
+else
+    bad "qwen4_moe mini equals the whole tested Mini recipe" "$(diff "$TMP/q_mini.txt" "$FIX/qwen4_moe_mini.txt" | head -3 | tr '\n' ' ')"
+fi
+# --layers 41 (trunk + MTP) is the same request as --layers 40
+q mini 41 | cmp -s - "$TMP/q_mini.txt" && ok "qwen4_moe --layers 41 equals --layers 40" || bad "qwen4_moe --layers 41 equals --layers 40"
+"$GEN" --arch qwen4_moe --profile mini --layers 48 >/dev/null 2>&1 \
+    && bad "qwen4_moe rejects a wrong layer count" || ok "qwen4_moe rejects a wrong layer count"
+
+# Resolve every tensor of the real inventory with llama-quantize semantics
+# (regex_search, first match wins) and compare the resulting types.
+cat > "$TMP/resolve.py" <<'PY'
+import json, re, sys
+inv = json.load(open(sys.argv[1]))["tensors"]
+def rules(path):
+    out = []
+    for line in open(path):
+        line = line.strip()
+        if line and "=" in line:
+            pat, t = line.rsplit("=", 1); out.append((re.compile(pat), t))
+    return out
+def resolve(path, base):
+    r = rules(path); res = {}
+    for n in inv:
+        res[n] = next((t for rx, t in r if rx.search(n)), base)
+    return res
+a, b, base = resolve(sys.argv[2], sys.argv[4]), resolve(sys.argv[3], sys.argv[4]), sys.argv[4]
+diff = [n for n in inv if a[n] != b[n]]
+print(len(diff), diff[:3])
+sys.exit(1 if diff else 0)
+PY
+if out=$(python3 "$TMP/resolve.py" "$QINV" "$TMP/q_mini.txt" "$FIX/qwen4_moe_mini.txt" Q3_K); then
+    ok "qwen4_moe mini resolves to the same type as the tested Mini recipe on all tensors of the model"
+else
+    bad "qwen4_moe mini resolves like the tested Mini recipe" "$out"
+fi
+
+# What the Mini recipe is, stated tensor group by tensor group (so a failure names the group).
+resolve_one() { # <config> <tensor> <base>
+    python3 - "$QINV" "$1" "$2" "$3" <<'PY'
+import json, re, sys
+inv = json.load(open(sys.argv[1]))["tensors"]; name = sys.argv[3]
+assert name in inv, name
+for line in open(sys.argv[2]):
+    pat, t = line.strip().rsplit("=", 1)
+    if re.search(pat, name): print(t); break
+else: print(sys.argv[4])
+PY
+}
+expect() { # <label> <config> <tensor> <want> <base>
+    local got; got=$(resolve_one "$2" "$3" "$5")
+    [ "$got" = "$4" ] && ok "$1: $3 = $4" || bad "$1: $3" "got $got, want $4"
+}
+for cfg in mini; do
+    f="$TMP/q_$cfg.txt"
+    base=Q3_K
+    expect "$cfg non-expert upgrades" "$f" blk.3.attn_q.weight Q8_0 $base
+    expect "$cfg non-expert upgrades" "$f" blk.3.attn_output.weight Q8_0 $base
+    expect "$cfg non-expert upgrades" "$f" blk.5.ssm_out.weight Q8_0 $base
+    expect "$cfg non-expert upgrades" "$f" blk.5.attn_qkv_gate.weight Q6_K $base
+    expect "$cfg MTP block experts (Q4_K)" "$f" blk.40.ffn_gate_exps.weight Q4_K $base
+    expect "$cfg MTP block experts (Q4_K)" "$f" blk.40.ffn_down_exps.weight Q4_K $base
+    expect "$cfg MTP block projection" "$f" blk.40.nextn.eh_proj.weight Q8_0 $base
+    expect "$cfg n-gram table" "$f" per_layer_token_embd.weight IQ4_NL $base
+done
+expect "mini bands" "$TMP/q_mini.txt" blk.7.ffn_up_exps.weight IQ2_S Q3_K
+expect "mini bands" "$TMP/q_mini.txt" blk.8.ffn_gate_exps.weight IQ3_XXS Q3_K
+expect "mini bands" "$TMP/q_mini.txt" blk.0.ffn_down_exps.weight IQ3_XXS Q3_K
+expect "mini bands" "$TMP/q_mini.txt" blk.20.ffn_down_exps.weight IQ3_S Q3_K
+expect "mini bands" "$TMP/q_mini.txt" blk.39.ffn_down_exps.weight IQ3_XXS Q3_K
+
+# The other tiers of this architecture keep their published configs.
+q compact-v1 > "$TMP/q_compact_v1.txt"
+q compact > "$TMP/q_compact.txt"
+n_v1=$(grep -c . "$TMP/q_compact_v1.txt")
+[ "$n_v1" -gt 700 ] && ok "qwen4_moe compact-v1 is still emitted ($n_v1 lines)" || bad "qwen4_moe compact-v1 is still emitted"
+cmp -s "$TMP/q_compact.txt" "$TMP/q_compact_v1.txt" && ok "qwen4_moe compact is unchanged (equals compact-v1)" || bad "qwen4_moe compact is unchanged"
+for t in quality balanced nano; do
+    q $t > "$TMP/q_$t.txt"
+    [ -s "$TMP/q_$t.txt" ] && ok "qwen4_moe $t is still emitted" || bad "qwen4_moe $t is still emitted"
+done
+grep -q '^\^blk\\.40\\.nextn\\.eh_proj' "$TMP/q_nano.txt" && ! grep -q 'blk\\.40\\.attn_q' "$TMP/q_nano.txt" \
+    && ok "qwen4_moe nano pins only the MTP projections" || bad "qwen4_moe nano pins only the MTP projections"
+
+# Sizes from the tensor table (the estimator is exact to 1 MB on the published I-Mini / I-Compact tables).
+size_of() { python3 "$EST" --inventory "$QINV" --config "$1" --base "$2" --quiet 2>/dev/null; }
+within() { python3 -c "import sys; sys.exit(0 if abs(float('$1')/float('$2')-1) <= float('$3') else 1)"; }
+s_v1=$(size_of "$TMP/q_mini_v1.txt" Q3_K); s_mini=$(size_of "$TMP/q_mini.txt" Q3_K)
+s_cv1=$(size_of "$TMP/q_compact_v1.txt" Q4_K)
+within "$s_v1" 26.208 0.001 && ok "mini-v1 sizes to the published I-Mini ($s_v1 GB)" || bad "mini-v1 size" "$s_v1 GB, published 26.208"
+within "$s_mini" 26.834 0.001 && ok "mini sizes to ~26.8 GB ($s_mini GB)" || bad "mini size" "$s_mini GB, want 26.834"
+within "$s_cv1" 29.266 0.001 && ok "compact-v1 sizes to the published I-Compact ($s_cv1 GB)" || bad "compact-v1 size" "$s_cv1 GB, published 29.266"
 echo
 echo "─────────────────────────────────────────"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"

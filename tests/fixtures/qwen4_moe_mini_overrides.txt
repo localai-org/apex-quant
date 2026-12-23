@@ -1,0 +1,16 @@
+^blk\.\d+\.attn_q\.weight$=Q8_0
+^blk\.\d+\.attn_k\.weight$=Q8_0
+^blk\.\d+\.attn_v\.weight$=Q8_0
+^blk\.\d+\.attn_output\.weight$=Q8_0
+^blk\.\d+\.ssm_out\.weight$=Q8_0
+^blk\.\d+\.attn_qkv_gate\.weight$=Q6_K
+^blk\.40\.ffn_gate_exps\.weight$=Q4_K
+^blk\.40\.ffn_up_exps\.weight$=Q4_K
+^blk\.40\.ffn_down_exps\.weight$=Q4_K
+^blk\.(0|1|2|3|4|5|6|7)\.ffn_gate_exps\.weight$=IQ2_S
+^blk\.(8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39)\.ffn_gate_exps\.weight$=IQ3_XXS
+^blk\.(0|1|2|3|4|5|6|7)\.ffn_up_exps\.weight$=IQ2_S
+^blk\.(8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39)\.ffn_up_exps\.weight$=IQ3_XXS
+^blk\.(0|1|2|3|4|5|6|7)\.ffn_down_exps\.weight$=IQ3_XXS
+^blk\.(8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35)\.ffn_down_exps\.weight$=IQ3_S
+^blk\.(36|37|38|39)\.ffn_down_exps\.weight$=IQ3_XXS
