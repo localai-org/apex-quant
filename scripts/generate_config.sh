@@ -28,7 +28,8 @@
 # reproducible:
 #   mini-v1     The original Mini above (all architectures). Same as `mini`
 #               everywhere except --arch qwen4_moe.
-#   compact-v1  The original Compact above. Same as `compact` on every architecture.
+#   compact-v1  The original Compact above. Same as `compact` everywhere except
+#               --arch qwen4_moe.
 #   (i-mini-v1 and i-compact-v1 are accepted too.)
 #
 # Qwen4-35B-A3B (--arch qwen4_moe, --layers 40 = trunk blocks 0-39; the bundled
@@ -36,9 +37,10 @@
 # emits the complete tensor-type file, i.e. the architecture pins (hc_*, ple_*,
 # indexer, n-gram table, MTP block) followed by the tier body. First match wins in
 # llama-quantize, so tier overrides come before the pins and the pins before the body.
-#   mini        The updated Mini recipe (see README "Qwen4-35B-A3B Mini").
-#   mini-v1     The previous Mini recipe, kept so published files can be reproduced.
-#   compact, quality, balanced, nano, micro: unchanged.
+#   mini        The updated Mini recipe (see README "Qwen4-35B-A3B Mini and Compact").
+#   compact     The updated Compact recipe (same README section).
+#   mini-v1, compact-v1  The previous recipes, kept so published files can be reproduced.
+#   quality, balanced, nano, micro: unchanged.
 #
 # Dense/hybrid profiles (--arch dense is implied; for models whose FFN is dense,
 # e.g. Qwen3.8-27B: 64 layers, 48 linear-attention + 16 full-attention):
@@ -392,7 +394,7 @@ band_rule() {
 
 # Qwen4-35B-A3B (arch qwen4_moe: 40 trunk blocks + MTP block blk.40).
 #
-# Non-expert upgrades shared by Mini:
+# Non-expert upgrades shared by Mini and Compact:
 # attention q/k/v/o and ssm_out Q8_0, the fused linear-attention projection Q6_K.
 # Block 40 is the bundled MTP head; its experts are not used by a plain KLD run but
 # are kept at Q4_K so MTP keeps working.
@@ -422,6 +424,21 @@ qwen4_mini_bands() {
     band_rule down 36 39 IQ3_XXS
 }
 
+# Compact (current recipe): the same non-expert upgrades, experts one class higher
+# and flattened. Sized to the previous I-Compact (29.2 GB).
+#   gate, up : IQ3_S    blocks 0-31       IQ4_XS  blocks 32-39
+#   down     : Q4_K     blocks 0-7, 36-39 IQ3_S   blocks 8-35
+qwen4_compact_bands() {
+    local t
+    for t in gate up; do
+        band_rule $t 0 31 IQ3_S
+        band_rule $t 32 39 IQ4_XS
+    done
+    band_rule down 0 7 Q4_K
+    band_rule down 8 35 IQ3_S
+    band_rule down 36 39 Q4_K
+}
+
 # Architecture pins for Qwen4 (all tiers; first match wins, so they precede the body).
 #  - per_layer_token_embd rows are 128 wide: no K-quant is legal, IQ4_NL on every tier.
 #  - hc_*, output_hc_*: Q8_0. ple_key/value and indexer projections: Q6_K.
@@ -432,6 +449,7 @@ generate_qwen4_moe() {
     if [ "$V1" = 0 ]; then
         case "$TIER" in
             mini)    qwen4_upgrades; qwen4_mini_bands ;;
+            compact) qwen4_upgrades; qwen4_compact_bands ;;
         esac
     fi
     if [ "$TIER" != nano ]; then

@@ -237,7 +237,7 @@ done
 cmp -s "$TMP/a.txt" "$TMP/b.txt" && ok "i-mini-v1 is accepted (same as mini-v1)" || bad "i-mini-v1 is accepted"
 
 echo
-echo "Qwen4-35B-A3B (arch qwen4_moe): updated Mini recipe, Compact unchanged"
+echo "Qwen4-35B-A3B (arch qwen4_moe): updated Mini and Compact recipes"
 
 q() { "$GEN" --arch qwen4_moe --profile "$1" --layers "${2:-40}" 2>/dev/null; }
 
@@ -249,6 +249,7 @@ else
 fi
 
 q mini > "$TMP/q_mini.txt"
+q compact > "$TMP/q_compact.txt"
 n_ov=$(wc -l < "$FIX/qwen4_moe_mini_overrides.txt")
 if head -n "$n_ov" "$TMP/q_mini.txt" | cmp -s - "$FIX/qwen4_moe_mini_overrides.txt"; then
     ok "qwen4_moe mini starts with the tested Mini overrides, byte-for-byte"
@@ -309,9 +310,9 @@ expect() { # <label> <config> <tensor> <want> <base>
     local got; got=$(resolve_one "$2" "$3" "$5")
     [ "$got" = "$4" ] && ok "$1: $3 = $4" || bad "$1: $3" "got $got, want $4"
 }
-for cfg in mini; do
+for cfg in mini compact; do
     f="$TMP/q_$cfg.txt"
-    base=Q3_K
+    base=Q3_K; [ "$cfg" = compact ] && base=Q4_K
     expect "$cfg non-expert upgrades" "$f" blk.3.attn_q.weight Q8_0 $base
     expect "$cfg non-expert upgrades" "$f" blk.3.attn_output.weight Q8_0 $base
     expect "$cfg non-expert upgrades" "$f" blk.5.ssm_out.weight Q8_0 $base
@@ -326,13 +327,19 @@ expect "mini bands" "$TMP/q_mini.txt" blk.8.ffn_gate_exps.weight IQ3_XXS Q3_K
 expect "mini bands" "$TMP/q_mini.txt" blk.0.ffn_down_exps.weight IQ3_XXS Q3_K
 expect "mini bands" "$TMP/q_mini.txt" blk.20.ffn_down_exps.weight IQ3_S Q3_K
 expect "mini bands" "$TMP/q_mini.txt" blk.39.ffn_down_exps.weight IQ3_XXS Q3_K
+expect "compact bands" "$TMP/q_compact.txt" blk.31.ffn_gate_exps.weight IQ3_S Q4_K
+expect "compact bands" "$TMP/q_compact.txt" blk.32.ffn_up_exps.weight IQ4_XS Q4_K
+expect "compact bands" "$TMP/q_compact.txt" blk.7.ffn_down_exps.weight Q4_K Q4_K
+expect "compact bands" "$TMP/q_compact.txt" blk.20.ffn_down_exps.weight IQ3_S Q4_K
+expect "compact bands" "$TMP/q_compact.txt" blk.36.ffn_down_exps.weight Q4_K Q4_K
 
 # The other tiers of this architecture keep their published configs.
 q compact-v1 > "$TMP/q_compact_v1.txt"
 q compact > "$TMP/q_compact.txt"
-n_v1=$(grep -c . "$TMP/q_compact_v1.txt")
-[ "$n_v1" -gt 700 ] && ok "qwen4_moe compact-v1 is still emitted ($n_v1 lines)" || bad "qwen4_moe compact-v1 is still emitted"
-cmp -s "$TMP/q_compact.txt" "$TMP/q_compact_v1.txt" && ok "qwen4_moe compact is unchanged (equals compact-v1)" || bad "qwen4_moe compact is unchanged"
+cmp -s "$TMP/q_compact_v1.txt" "$FIX/qwen4_moe_compact_v1.txt" && ok "qwen4_moe compact-v1 reproduces the previous I-Compact config byte-for-byte" || bad "qwen4_moe compact-v1 reproduces the previous I-Compact config"
+cmp -s "$TMP/q_compact.txt" "$FIX/qwen4_moe_compact.txt" && ok "qwen4_moe compact equals the Compact recipe fixture byte-for-byte" || bad "qwen4_moe compact equals the Compact recipe fixture"
+q i-compact | cmp -s - "$TMP/q_compact.txt" && ok "i-compact is accepted (same as compact)" || bad "i-compact is accepted"
+cmp -s "$TMP/q_compact.txt" "$TMP/q_compact_v1.txt" && bad "qwen4_moe compact differs from compact-v1" || ok "qwen4_moe compact differs from compact-v1"
 for t in quality balanced nano; do
     q $t > "$TMP/q_$t.txt"
     [ -s "$TMP/q_$t.txt" ] && ok "qwen4_moe $t is still emitted" || bad "qwen4_moe $t is still emitted"
@@ -344,10 +351,11 @@ grep -q '^\^blk\\.40\\.nextn\\.eh_proj' "$TMP/q_nano.txt" && ! grep -q 'blk\\.40
 size_of() { python3 "$EST" --inventory "$QINV" --config "$1" --base "$2" --quiet 2>/dev/null; }
 within() { python3 -c "import sys; sys.exit(0 if abs(float('$1')/float('$2')-1) <= float('$3') else 1)"; }
 s_v1=$(size_of "$TMP/q_mini_v1.txt" Q3_K); s_mini=$(size_of "$TMP/q_mini.txt" Q3_K)
-s_cv1=$(size_of "$TMP/q_compact_v1.txt" Q4_K)
+s_cv1=$(size_of "$TMP/q_compact_v1.txt" Q4_K); s_cmp=$(size_of "$TMP/q_compact.txt" Q4_K)
 within "$s_v1" 26.208 0.001 && ok "mini-v1 sizes to the published I-Mini ($s_v1 GB)" || bad "mini-v1 size" "$s_v1 GB, published 26.208"
 within "$s_mini" 26.834 0.001 && ok "mini sizes to ~26.8 GB ($s_mini GB)" || bad "mini size" "$s_mini GB, want 26.834"
 within "$s_cv1" 29.266 0.001 && ok "compact-v1 sizes to the published I-Compact ($s_cv1 GB)" || bad "compact-v1 size" "$s_cv1 GB, published 29.266"
+within "$s_cmp" 29.221 0.001 && ok "compact sizes to ~29.2 GB ($s_cmp GB)" || bad "compact size" "$s_cmp GB, want 29.221"
 echo
 echo "─────────────────────────────────────────"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"
