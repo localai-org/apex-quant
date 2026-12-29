@@ -15,6 +15,34 @@ APEX assigns quantization precision per tensor type and per layer, exploiting th
 
 ---
 
+## News
+
+- **2026-12-29.** APEX v3 for Qwen4-35B-A3B-Uncensored: [mudler/Qwen4-35B-A3B-Uncensored-APEX-v3-GGUF](https://huggingface.co/mudler/Qwen4-35B-A3B-Uncensored-APEX-v3-GGUF). Four tiers: Mini (27.2 GB), Compact (29.5 GB), Balanced (32.8 GB) and Quality (36.0 GB). We measured KL divergence to BF16 on public text, against the best third-party file of the same size. Mini (-33%) and Compact (-20%) are closer to BF16. Balanced is a tie. Quality is 3% closer, mostly on prose; on agentic text it is a tie. There are no task evals and no speed numbers yet. See [What changed in v3](#what-changed-in-v3).
+- **2026-12-26.** [Agent-Venus-125BA6B APEX](https://huggingface.co/mudler/Agent-Venus-125BA6B-APEX-GGUF), seven files from 87 GB to 122 GB. Smoke-tested, not benchmarked.
+- **2026-12-23.** The I-Mini and I-Compact files of [Qwen4-35B-A3B](https://huggingface.co/mudler/Qwen4-35B-A3B-APEX-GGUF) and [Qwen4-35B-A3B-Uncensored](https://huggingface.co/mudler/Qwen4-35B-A3B-Uncensored-APEX-GGUF) now use new recipes. The tier names are the same. See section 6 below.
+- **2026-12-22.** The I-tier files of Qwen4-35B-A3B are rebuilt with the APEX v2 imatrix. The Uncensored repository followed on 2026-12-23.
+- **2026-12-04.** First Qwen4-35B-A3B APEX files. Qwen4-35B-A3B-Uncensored followed on 2026-12-05.
+
+## What changed in v3
+
+v3 changes how a file is made. It keeps the APEX idea: stock llama.cpp block types, chosen per tensor and per layer. Compared with v2:
+
+1. **An extra encoding step.** After `llama-quantize` writes the file, a GPTQ-style encoder with full-covariance error feedback re-picks the stored integers and block scales. It stays inside the same stock block types, so the files load in unmodified llama.cpp. GPTQ is known prior art. This is not a new method. We apply it to llama.cpp's formats.
+2. **Better dense tensors.** `token_embd` is Q5_K. The attention, shared-expert and linear-attention tensors are Q8_0. In an A/B against stock quants on Qwen4 this gave about -3% to -5% KLD for +1.2% to +1.4% size.
+3. **A small output-temperature fold** on Mini and Compact. It is applied only when it gains at least 0.3% on validation text.
+4. **A Balanced tier.**
+5. **A new evaluation protocol.** The score is GEO8: the geometric mean of KLD over eight public text sets. Intervals are 95% paired chunk bootstraps. A third-party file is a competitor for a tier if it is at most 2% larger and at most 6% smaller. We wrote this rule before we scored any file. Each tier is reported as a win, a tie or behind.
+
+The model card has the tables, the charts and the known limits: [Qwen4-35B-A3B-Uncensored-APEX-v3-GGUF](https://huggingface.co/mudler/Qwen4-35B-A3B-Uncensored-APEX-v3-GGUF).
+
+What is not here:
+
+- The encoder code and the v3 recipes are not in this repository.
+- The calibration text and the imatrix files are not published.
+- v3 files exist only for Qwen4-35B-A3B-Uncensored.
+
+---
+
 ## What is APEX?
 
 APEX is a quantization strategy for Mixture-of-Experts (MoE) models that goes beyond uniform bit-width assignment. It classifies every tensor by its role -- routed expert, shared expert, or attention -- and then applies a layer-wise precision gradient, giving the most sensitive edge layers higher precision and compressing the redundant middle layers more aggressively. The result is a set of GGUF quantizations that match or beat full Q8_0 quality at a fraction of the size and with faster inference, all using stock llama.cpp with no code changes.
