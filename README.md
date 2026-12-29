@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![LocalAI](https://img.shields.io/badge/LocalAI-Run_Locally-orange)](https://github.com/mudler/LocalAI)
 
-**A novel MoE-aware mixed-precision quantization technique for [llama.cpp](https://github.com/ggerganov/llama.cpp)**
+**A MoE-aware mixed-precision quantization recipe for [llama.cpp](https://github.com/ggerganov/llama.cpp)**
 
 *Beats Q8_0 perplexity at half the size -- and even beats F16.* APEX outperforms Unsloth Dynamic 2.0 (UD) quantizations on perplexity, HellaSwag, and inference speed while being **2x smaller**: APEX I-Quality (21.3 GB) achieves PPL 6.552 and 83.5% HellaSwag vs Unsloth UD-Q8_K_XL (45.3 GB) at PPL 6.536 and 82.5% HellaSwag. At the consumer tier, APEX Mini (12.2 GB) beats bartowski IQ2_M on every metric.
 
@@ -234,7 +234,7 @@ These findings emerged from 25+ systematic experiments across quantization strat
 - **Shared expert precision is critical.** The shared expert's heavy-tailed weight distribution (kurtosis 13.10) makes it the most sensitive component. Q8_0 is the minimum viable precision.
 - **IQ formats underperform K-quants for MoE experts.** IQ3_S gives worse perplexity than Q3_K on routed expert tensors despite similar bit rates, because the near-Gaussian expert weight distribution (kurtosis 3.41) is better handled by K-quant block structure.
 - **Diverse imatrix calibration improves real-world accuracy.** A calibration dataset spanning chat, code, reasoning, and tool-calling (no Wikipedia) trades tiny wikitext perplexity increases for significant gains on downstream benchmarks and consistently lower KL divergence. The effect is strongest on aggressive quantizations.
-- **Stock llama.cpp quantization algorithms are already optimal.** Five novel C-level modifications (error feedback, enhanced scale search, super-block refinement, Gaussian-density weighting) all showed zero improvement. Gains come from better precision allocation, not algorithm changes.
+- **Stock llama.cpp quantization algorithms are already optimal.** Five novel C-level modifications (error feedback, enhanced scale search, super-block refinement, Gaussian-density weighting) all showed zero improvement. Gains came from better precision allocation, not algorithm changes. This is a v2-era finding. v3 adds an encoder step on top of the stock block types, see [What changed in v3](#what-changed-in-v3).
 - **Speed depends on format choice and model size.** All APEX tiers achieve 60+ t/s thanks to reduced model sizes improving cache utilization. APEX Mini reaches 74.4 t/s -- the fastest of all configurations -- at just 12.2 GB.
 
 ## Supported Models
